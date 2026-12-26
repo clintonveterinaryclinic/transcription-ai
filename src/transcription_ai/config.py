@@ -1,13 +1,21 @@
 """Loads the environment variables"""
 
 import os
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Self
 
 
 class ConfigError(Exception):
     """An environment variable is missing or isn't allowed"""
+
+
+def _find_llama() -> str:
+    """The llama-server that build.sh adds, or the name to look for in PATH"""
+    built = Path(sys.executable).parent / "llama.cpp" / "llama-server"
+    return str(built) if getattr(sys, "frozen", False) and built.is_file() else "llama-server"
 
 
 def _number(env: Mapping[str, str], name: str, default: int | None, low: int, high: int) -> int:
@@ -51,7 +59,7 @@ class Config:
     gpu_margin_mb: int = 200
 
     # The program that runs the models below. Either a path, or a name to look for in PATH.
-    llama_server: str = "llama-server"
+    llama_server: str = _find_llama()
 
     # File with the LLM. None if there isn't one, then chats don't work.
     llm_model: str | None = None

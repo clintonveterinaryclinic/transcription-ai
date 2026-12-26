@@ -37,6 +37,16 @@ python tool/download_model.py
 ```
 Add the name of another model to get that one, like `base.en`, and set `AI_WHISPER_MODEL` to its directory.
 
+The service doesn't look for models or keep a list of them. Each one has a setting with its path, which is read when the service starts:
+
+| Model | Setting | Without it |
+| --- | --- | --- |
+| Whisper | `AI_WHISPER_MODEL`, a directory | Uses `models/large-v3`. If that isn't there, the service doesn't start. |
+| LLM | `AI_LLM_MODEL`, a `.gguf` file | Chats don't work |
+| Decision model | `AI_DECISION_MODEL`, a `.gguf` file | Question trees don't work |
+
+A path that doesn't start with `/` is relative to the directory that the service is started from, not to where its program is. So use full paths outside of development.
+
 ### LLM and decision model
 They run in [llama.cpp](https://github.com/ggml-org/llama.cpp), so nothing has to be compiled. This service starts and stops its program `llama-server` by itself. Without one of them, everything else still works.
 
@@ -100,7 +110,7 @@ Every library has to install from a wheel, so nothing has to be compiled.
 | `AI_WHISPER_COMPUTE_TYPE` | `int8_float16`, or `int8` on the processor | How exact it calculates. See [Speed](#speed). |
 | `AI_LANGUAGE` | `en` | Language that is spoken. `auto` detects it for every utterance. |
 | `AI_WHISPER_KEEP_SECONDS` | 15 | How long Whisper stays on the graphics card after the last stream, if something else needs the memory |
-| `AI_LLAMA_SERVER` | `llama-server` | The program of llama.cpp. A path, or a name to look for in `PATH`. |
+| `AI_LLAMA_SERVER` | `llama-server` | The program of llama.cpp. A path, or a name to look for in `PATH`. The [built](#building) service has its own one. |
 | `AI_LLM_MODEL` | | File with the LLM. Without it, there are no chats, and analyses with open questions fail. |
 | `AI_LLM_CONTEXT` | 32768 | How long everything that the LLM answers at the same time can be together, in tokens. An hour of talking is about 12,000. More needs more memory. |
 | `AI_DECISION_MODEL` | | File with the decision model. Without it, analyses with other questions than open ones fail. |
@@ -172,6 +182,20 @@ Measured with large-v3 and `int8_float16` on the graphics card of a laptop, an R
 | 4 | 1.6 s, at most 2.4 s | 1.2 s, at most 2.3 s |
 
 That was before the scheduler, and without the other models. It used 1.7 GB of the memory of the graphics card. About half a second of the delay is waiting to be sure that they stopped talking. 3% to 6% of the words were different from the written text, which also counts other spellings like Mr and mister.
+
+## Building
+```
+./build.sh
+```
+This makes the folder `dist/transcription-ai`, which has Python, every library, CUDA, and `llama-server`. The computer it runs on only needs the NVIDIA driver, and Debian trixie or something newer. The script only needs Docker, and downloads about 2 GB the first time.
+
+It's not a single file, because that would unpack 2 GB of CUDA libraries every time it starts. Keep the files in the folder together.
+
+The models aren't in it. Copy `models` to the computer too, and start it with full paths:
+```
+AI_GRPC_PORT=50051 AI_WHISPER_MODEL=/srv/models/large-v3 ./transcription-ai/transcription-ai
+```
+It uses the `llama-server` in its folder, unless `AI_LLAMA_SERVER` is set. For the other models, see [LLM and decision model](#llm-and-decision-model).
 
 ## Deploying
 There is no login, and nothing is encrypted by itself. So before using it outside of development:

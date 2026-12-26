@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import socket
+import sys
 from collections import deque
 from importlib.metadata import PackageNotFoundError, files
 from pathlib import Path
@@ -29,7 +30,10 @@ class StartError(Exception):
 
 def _libraries() -> str:
     """Where the CUDA libraries from pip are. llama.cpp can't find them otherwise."""
-    folders = [folder] if (folder := os.environ.get("LD_LIBRARY_PATH")) else []
+    # If this is the built version, LD_LIBRARY_PATH is changed to the libraries of this
+    # service, which aren't for llama.cpp
+    before = "LD_LIBRARY_PATH_ORIG" if getattr(sys, "frozen", False) else "LD_LIBRARY_PATH"
+    folders = [folder] if (folder := os.environ.get(before)) else []
     for package in ("nvidia-cublas-cu12", "nvidia-cuda-runtime-cu12"):
         try:
             found = {str(Path(file.locate()).parent) for file in files(package) or () if ".so" in file.name}
@@ -66,7 +70,9 @@ class LlamaServer:
         """How much memory it needs on a card in MiB, without loading it"""
         tool = Path(self._program).with_name("llama-fit-params")
         if tool.is_file():
-            command = [str(tool), "--model", self._model, *self._size, "--n-gpu-layers", "all", "--fit-print", "on"]
+            # Doesn't know this one, and it doesn't change how much it needs
+            size = [argument for argument in self._size if argument != "--kv-unified"]
+            command = [str(tool), "--model", self._model, *size, "--n-gpu-layers", "all", "--fit-print", "on"]
             try:
                 async with asyncio.timeout(30):
                     process = await asyncio.create_subprocess_exec(

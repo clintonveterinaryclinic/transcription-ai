@@ -1,6 +1,9 @@
+import sys
+from pathlib import Path
+
 import pytest
 
-from transcription_ai.config import Config, ConfigError
+from transcription_ai.config import Config, ConfigError, _find_llama
 
 
 def test_defaults() -> None:
@@ -53,3 +56,16 @@ def test_everything() -> None:
 def test_invalid(env: dict[str, str]) -> None:
     with pytest.raises(ConfigError, match="has to be"):
         Config.from_env(env)
+
+
+def test_built_llama(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    program = tmp_path / "llama.cpp" / "llama-server"
+    program.parent.mkdir()
+    program.touch()
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "transcription-ai"))
+    # Not in development, even if there is one
+    assert _find_llama() == "llama-server"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert _find_llama() == str(program)
+    program.unlink()
+    assert _find_llama() == "llama-server"

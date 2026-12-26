@@ -155,7 +155,7 @@ class Whisper:
     def _to_texts(self, utterance: Utterance, is_draft: bool) -> list[Text]:
         segments, _ = self._model.transcribe(
             utterance.samples,
-            language=self._language,
+            language=self._config.language,
             beam_size=1 if is_draft else 5,
             # Tries again with these if the text looks wrong. A draft is replaced anyway.
             temperature=0.0 if is_draft else [0.0, 0.2, 0.4, 0.6],

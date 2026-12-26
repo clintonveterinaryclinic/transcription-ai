@@ -1,3 +1,8 @@
 .git
 .venv
 models
+build
+dist
+src/cvc
+**/__pycache__
+**/*.egg-info

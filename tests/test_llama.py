@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from transcription_ai.llama import LlamaServer, StartError
+from transcription_ai.llama import LlamaServer, StartError, _libraries
 
 SERVER = f"""#!{sys.executable}
 import http.server, json, os, sys
@@ -27,7 +27,7 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])
 """
 FIT = f"""#!{sys.executable}
 import sys
-assert "--cache-ram" not in sys.argv
+assert "--cache-ram" not in sys.argv and "--kv-unified" not in sys.argv
 print("CUDA0 2603 612 513 \\nHost 497 0 28 ")
 """
 
@@ -42,7 +42,7 @@ def folder(tmp_path: Path) -> Path:
 
 
 def make(folder: Path, *args: str) -> LlamaServer:
-    return LlamaServer(str(folder / "llama-server"), str(folder / "model.gguf"), ["--ctx-size", "8192"], ["--cache-ram", "1", *args])
+    return LlamaServer(str(folder / "llama-server"), str(folder / "model.gguf"), ["--ctx-size", "8192", "--kv-unified"], ["--cache-ram", "1", *args])
 
 
 def test_start_and_stop(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,3 +94,14 @@ def test_estimate(folder: Path) -> None:
     assert asyncio.run(make(folder).estimate("GPU-1")) == 2603 + 612 + 513 + 250
     (folder / "llama-fit-params").unlink()
     assert asyncio.run(make(folder).estimate("GPU-1")) == 6 + 250
+
+
+def test_libraries_of_built_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/service")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/system")
+    assert _libraries().split(":")[0] == "/service"
+    # llama.cpp can't use the libraries of the service then
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert _libraries().split(":")[0] == "/system"
+    monkeypatch.delenv("LD_LIBRARY_PATH_ORIG")
+    assert "/service" not in _libraries()
