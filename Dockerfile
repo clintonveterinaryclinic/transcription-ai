@@ -4,7 +4,7 @@ COPY    .   .
 RUN     pip install --no-cache-dir --root-user-action=ignore grpcio-tools==1.86.1 && \
         python tool/apply_proto.py
 
-# One folder with everything besides the models, for build.sh. The image doesn't use it.
+# One folder with everything besides the models, for make build. The image doesn't use it.
 FROM    python:3.13-slim-trixie AS pack
 WORKDIR /build
 RUN     apt-get update && \

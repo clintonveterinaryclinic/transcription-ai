@@ -200,9 +200,9 @@ Whisper and the decision model fit on that card together, and `qwen3.5-4b` takes
 
 ## Building
 ```
-./build.sh
+make build
 ```
-This makes the folder `dist/transcription-ai`, which has Python, every library, CUDA, and `llama-server`. The computer it runs on only needs the NVIDIA driver, and Debian trixie or something newer. The script only needs Docker, and downloads about 2 GB the first time.
+This makes the folder `dist/transcription-ai`, which has Python, every library, CUDA, and `llama-server`. The computer it runs on only needs the NVIDIA driver, and Debian trixie or something newer. Building only needs Docker, and downloads about 2 GB the first time. `make help` shows what else there is.
 
 It's not a single file, because that would unpack 2 GB of CUDA libraries every time it starts. Keep the files in the folder together.
 
@@ -238,7 +238,7 @@ If there is more than one graphics card, add the ones it can use to `device_ids`
 
 ## Tests
 ```
-python -m pytest
+make test
 ```
 They use a fake Whisper, fake graphics cards, and a fake llama.cpp, so they don't need a model or a graphics card.
 

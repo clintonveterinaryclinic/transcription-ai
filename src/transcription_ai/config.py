@@ -13,7 +13,7 @@ class ConfigError(Exception):
 
 
 def _find_llama() -> str:
-    """The llama-server that build.sh adds, or the name to look for in PATH"""
+    """The llama-server that make build adds, or the name to look for in PATH"""
     built = Path(sys.executable).parent / "llama.cpp" / "llama-server"
     return str(built) if getattr(sys, "frozen", False) and built.is_file() else "llama-server"
 

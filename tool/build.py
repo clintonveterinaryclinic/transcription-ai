@@ -1,6 +1,6 @@
 """Builds the service as one folder that doesn't need Python: dist/transcription-ai
 
-Use build.sh, it also adds llama-server. The folder only works on the same or a newer
+Use make build, it also adds llama-server. The folder only works on the same or a newer
 version of the operating system than the one it was built on.
 """
 
