@@ -28,20 +28,42 @@ class Config:
     # How many streams can be open at once
     max_streams: int = 8
 
-    # Directory with the model, or the name of one that is downloaded
+    # Directory with the model
     whisper_model: str = "models/large-v3"
 
     # cuda for an NVIDIA graphics card, or cpu
     whisper_device: str = "cuda"
-
-    # Which graphics card, if there is more than one
-    whisper_device_index: int = 0
 
     # How exact the model calculates. Less exact needs less memory.
     whisper_compute_type: str = "int8_float16"
 
     # Language that is spoken, like en. None detects it for every sentence.
     language: str | None = "en"
+
+    # How long Whisper stays on the graphics card after the last stream, if something else
+    # needs the memory
+    whisper_keep_seconds: int = 15
+
+    # Graphics cards to leave alone, with their number or UUID from nvidia-smi -L
+    gpu_exclude: tuple[str, ...] = ()
+
+    # How much memory of every graphics card to leave free, in MiB
+    gpu_margin_mb: int = 200
+
+    # The program that runs the models below. Either a path, or a name to look for in PATH.
+    llama_server: str = "llama-server"
+
+    # File with the LLM. None if there isn't one, then chats don't work.
+    llm_model: str | None = None
+
+    # How long all the chats that are answered at the same time can be together, in tokens
+    llm_context: int = 32768
+
+    # File with the model for decisions. None if there isn't one.
+    decision_model: str | None = None
+
+    # How many chats can be open at once, also the ones that wait for their turn
+    max_chats: int = 20
 
     @property
     def address(self) -> str:
@@ -61,9 +83,16 @@ class Config:
             max_streams=_number(env, "AI_MAX_STREAMS", cls.max_streams, 1, 100),
             whisper_model=env.get("AI_WHISPER_MODEL") or cls.whisper_model,
             whisper_device=device,
-            whisper_device_index=_number(env, "AI_WHISPER_DEVICE_INDEX", cls.whisper_device_index, 0, 63),
             whisper_compute_type=env.get("AI_WHISPER_COMPUTE_TYPE")
             # The processor can't use float16
             or ("int8" if device == "cpu" else cls.whisper_compute_type),
             language=None if language == "auto" else language,
+            whisper_keep_seconds=_number(env, "AI_WHISPER_KEEP_SECONDS", cls.whisper_keep_seconds, 0, 86400),
+            gpu_exclude=tuple(card.strip() for card in env.get("AI_GPU_EXCLUDE", "").split(",") if card.strip()),
+            gpu_margin_mb=_number(env, "AI_GPU_MARGIN_MB", cls.gpu_margin_mb, 0, 100_000),
+            llama_server=env.get("AI_LLAMA_SERVER") or cls.llama_server,
+            llm_model=env.get("AI_LLM_MODEL") or None,
+            llm_context=_number(env, "AI_LLM_CONTEXT", cls.llm_context, 4096, 1_000_000),
+            decision_model=env.get("AI_DECISION_MODEL") or None,
+            max_chats=_number(env, "AI_MAX_CHATS", cls.max_chats, 1, 1000),
         )

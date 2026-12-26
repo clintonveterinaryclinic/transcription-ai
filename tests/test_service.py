@@ -1,8 +1,8 @@
 """TranscribeStream with a real client and server, and a fake Whisper"""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 
 import grpc
 import numpy as np
@@ -28,8 +28,18 @@ class FakeWhisper:
         self.ready = asyncio.Event()
         self.ready.set()
         self.error: Exception | None = None
+        self.streams = 0
+
+    @contextmanager
+    def stream(self) -> Iterator[None]:
+        self.streams += 1
+        try:
+            yield
+        finally:
+            self.streams -= 1
 
     async def transcribe(self, utterance: Utterance, *, is_draft: bool) -> list[Text]:
+        assert self.streams
         self.asked.append((utterance, is_draft))
         if not is_draft:
             await self.ready.wait()
@@ -87,7 +97,8 @@ async def status(call: grpc.aio.StreamStreamCall) -> tuple[grpc.StatusCode, str]
 
 def test_final_text_in_order() -> None:
     async def test() -> None:
-        async with connect(FakeWhisper()) as (transcribe, backend):
+        whisper = FakeWhisper()
+        async with connect(whisper) as (transcribe, backend):
             responses = [r async for r in transcribe(audio((False, 1), (True, 2), (False, 2), (True, 0.5)))]
             finals = [segment for response in responses for segment in response.final]
             assert len(finals) == 2
@@ -98,7 +109,7 @@ def test_final_text_in_order() -> None:
             # Also what wasn't finished when the client stopped sending
             assert 4700 <= second.start_ms <= 5000 and 5500 <= second.end_ms <= 5532
             assert not responses[-1].HasField("draft")
-            await until(lambda: backend._open == 0)
+            await until(lambda: backend._open == 0 and whisper.streams == 0)
 
     run(test)
 

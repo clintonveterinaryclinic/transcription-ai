@@ -11,16 +11,21 @@ requires-python = ">=3.13"
 dependencies = [
     "faster-whisper==1.2.1",
     "grpcio==1.86.1",
+    # Talks to llama.cpp. faster-whisper already needs it, to download models.
+    "httpx2>=2.18,<3",
     "numpy>=2",
+    # Finds the graphics cards and their free memory
+    "nvidia-ml-py>=13",
     # Runs the speech detector
     "onnxruntime>=1.32",
     "protobuf>=6",
 ]
 
 [project.optional-dependencies]
-# What CTranslate2 needs to use an NVIDIA graphics card, besides the driver
+# What CTranslate2 and llama.cpp need to use an NVIDIA graphics card, besides the driver
 cuda = [
     "nvidia-cublas-cu12",
+    "nvidia-cuda-runtime-cu12",
     "nvidia-cudnn-cu12==9.*",
 ]
 dev = [

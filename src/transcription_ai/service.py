@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterable, Awaitable, Callable
+from contextlib import AbstractContextManager
 from typing import Protocol
 
 import grpc
@@ -27,6 +28,8 @@ _MAX_WAITING = 4
 
 
 class Transcriber(Protocol):
+    def stream(self) -> AbstractContextManager[None]: ...
+
     async def transcribe(self, utterance: Utterance, *, is_draft: bool) -> list[Text]: ...
 
 
@@ -158,7 +161,9 @@ class TranscriptionBackend(transcription_pb2_grpc.TranscriptionBackendServicer):
         try:
             # So the client knows right away that it's accepted
             await context.send_initial_metadata(())
-            await _Stream(self._transcriber, self._make_splitter()).run(request_iterator, context.write)
+            # The model may have to be loaded first. The audio waits for it in the stream.
+            with self._transcriber.stream():
+                await _Stream(self._transcriber, self._make_splitter()).run(request_iterator, context.write)
         except ExceptionGroup as group:
             if invalid := group.subgroup(InvalidAudio):
                 problem = grpc.StatusCode.INVALID_ARGUMENT, str(invalid.exceptions[0])

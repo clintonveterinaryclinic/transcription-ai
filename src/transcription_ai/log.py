@@ -37,3 +37,5 @@ def setup() -> None:
     logging.getLogger(__package__).setLevel(logging.DEBUG)
     # It logs every time that it transcribes something
     logging.getLogger("faster_whisper").setLevel(logging.WARNING)
+    # It logs every request
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
