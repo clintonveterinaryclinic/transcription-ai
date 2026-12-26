@@ -74,10 +74,10 @@ class Whisper:
         threading.Thread(target=self._run, name="whisper", daemon=True).start()
 
     def estimate(self) -> int:
-        """About how much memory it needs on a card in MiB"""
+        """About how much memory it needs on a card in MiB, also while transcribing"""
         # The file has 2 bytes for every number
         size = self._file.stat().st_size // (1024 * 1024)
-        return (size // 2 if self._config.whisper_compute_type.startswith("int8") else size) + 500
+        return (size // 2 if self._config.whisper_compute_type.startswith("int8") else size) + 700
 
     async def load(self, card: int | None) -> None:
         """Returns when it's ready. Fast if it was on that card before, and is in the RAM now.

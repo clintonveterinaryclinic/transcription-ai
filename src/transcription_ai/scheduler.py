@@ -36,6 +36,13 @@ _LOOK_AGAIN = 0.25
 # The same, if a model has to use the processor
 _LOOK_FOR_CARD = 2
 
+# What Whisper needs while it's transcribing, besides what it has after loading, in MiB. It was
+# at most 416 with real speech.
+_WHISPER_WORK = 450
+# The same, after that wasn't enough once. If a text looks wrong it tries again in another way,
+# which needs up to 1312.
+_WHISPER_RETRY = 1350
+
 # How often something can go wrong in a row before giving up
 _MAX_FAILURES = 3
 
@@ -142,6 +149,7 @@ class Scheduler:
         self._reader = cards
         self._program = whisper
         self._whisper = _Model("Whisper")
+        self._whisper_work = _WHISPER_WORK
         self._llamas = {kind: _Llama(kind.value, program=program) for kind, program in programs.items()}
         self._whisper_cards = whisper_cards
         self._margin = margin
@@ -322,9 +330,13 @@ class Scheduler:
         return [llama for llama in self._llamas.values() if llama.is_on(card.uuid)]
 
     def _free(self, card: Card) -> int:
-        """What is left when everything that is loading right now is done"""
+        """What is left when everything that is loading right now is done, and Whisper is
+        transcribing"""
         loading = [m for m in (self._whisper, *self._on(card)) if m.is_on(card.uuid) and m.state is _State.LOADING]
-        return min([card.free, *(model.free_before - model.need for model in loading)])
+        left = min([card.free, *(model.free_before - model.need for model in loading)])
+        # It doesn't use this yet if nobody is talking
+        is_ready = self._whisper.is_on(card.uuid) and self._whisper.state is _State.READY
+        return left - self._whisper_work if is_ready else left
 
     def _usable(self, model: _Model) -> list[Card]:
         now = time.monotonic()
@@ -444,8 +456,11 @@ class Scheduler:
             return "the processor"
         return self._cards[card].name if card in self._cards else card
 
-    async def _measure(self, model: _Model) -> None:
-        """Finds out how much memory it really needs, after loading it"""
+    async def _measure(self, model: _Model, extra: int = 0) -> None:
+        """Finds out how much memory it really needs, after loading it
+
+        :param extra: What it needs later, and doesn't use yet
+        """
         if model.card is None:
             return
         cards = {card.uuid: card for card in await asyncio.to_thread(self._reader.read)}
@@ -454,7 +469,7 @@ class Scheduler:
         used = model.free_before - cards[model.card].free
         # Otherwise another program did something at the same time
         if model.need // 3 <= used <= model.need * 3 // 2:
-            model.need = used
+            model.need = used + extra
         elif used < model.need // 10:
             logger.warning("%s doesn't seem to use %s", model.name, self._name(model.card))
 
@@ -465,9 +480,12 @@ class Scheduler:
         whisper.card = card and card.uuid
         whisper.free_before = card.free if card else 0
         whisper.run += 1
-        self._do(self._loading_whisper(is_back))
+        self._do(self._loading_whisper(is_back, self._moves(whisper)))
 
-    async def _loading_whisper(self, is_back: bool) -> None:
+    async def _loading_whisper(self, is_back: bool, before: list[int] | None) -> None:
+        """
+        :param before: See _moves, from when its free_before was read
+        """
         whisper = self._whisper
         name = self._name(whisper.card)
         logger.info("Loading Whisper on %s, a stream is open", name)
@@ -478,11 +496,19 @@ class Scheduler:
             self._whisper_failed(error)
             return
         # It's a bit less when it comes back from the RAM
-        if not is_back:
-            await self._measure(whisper)
+        if not is_back and before is not None and before == self._moves(whisper):
+            await self._measure(whisper, self._whisper_work)
         whisper.state = _State.READY
         logger.info("Loaded Whisper on %s in %.1f s, it needs %d MiB", name, time.monotonic() - started, whisper.need)
         self._tell()
+
+    def _moves(self, model: _Model) -> list[int] | None:
+        """Changes if another model moves, because its memory would be measured too. None if one
+        is moving right now."""
+        others = [other for other in (self._whisper, *self._llamas.values()) if other is not model]
+        if any(other.state in (_State.LOADING, _State.LEAVING) for other in others):
+            return None
+        return [other.run for other in others]
 
     def _whisper_failed(self, error: Exception) -> None:
         """It's loaded again somewhere else, or on the same card with more room"""
@@ -496,7 +522,9 @@ class Scheduler:
         elif whisper.failures > 1:
             whisper.avoid[whisper.card] = time.monotonic() + _AVOID
         elif "out of memory" in str(error).lower():
-            whisper.need += 300
+            # Only once, or it would never fit anywhere after a while
+            whisper.need += _WHISPER_RETRY - self._whisper_work
+            self._whisper_work = _WHISPER_RETRY
         self._tell()
 
     def _to_ram(self, why: str) -> None:
@@ -519,12 +547,14 @@ class Scheduler:
         llama.free_before = card.free if card else 0
         llama.run += 1
         llama.is_wanted = False
-        llama.task = self._do(self._running(llama))
+        llama.task = self._do(self._running(llama, self._moves(llama)))
 
-    async def _running(self, llama: _Llama) -> None:
-        """From loading it until it crashes. Canceled if it has to stop."""
+    async def _running(self, llama: _Llama, before: list[int] | None) -> None:
+        """From loading it until it crashes. Canceled if it has to stop.
+
+        :param before: See _moves, from when its free_before was read
+        """
         name = self._name(llama.card)
-        whisper_run = self._whisper.run
         logger.info("Loading %s on %s, %d requests wait for it", llama.name, name, len(llama.waiting))
         started = time.monotonic()
         try:
@@ -535,8 +565,7 @@ class Scheduler:
                 llama.avoid[llama.card] = time.monotonic() + _AVOID
             self._failed(llama)
             return
-        # Otherwise Whisper could have moved at the same time
-        if self._whisper.run == whisper_run and self._whisper.state is not _State.LOADING:
+        if before is not None and before == self._moves(llama):
             await self._measure(llama)
         llama.state = _State.READY
         llama.last_used = time.monotonic()

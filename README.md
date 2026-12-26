@@ -86,6 +86,7 @@ The Python code for the protos is generated into `src/cvc`. Generate it after cl
 | `src/transcription_ai/scheduler.py` | Decides which model is on which graphics card |
 | `src/transcription_ai/cards.py` | Finds the graphics cards, and how much of their memory is free |
 | `src/transcription_ai/llama.py` | Starts and stops llama.cpp |
+| `src/transcription_ai/weights.py` | Keeps the files of the models in the RAM |
 | `src/transcription_ai/speech.py` | Finds out when someone is talking, and splits that into utterances |
 | `src/transcription_ai/whisper.py` | Turns utterances into text |
 | `src/transcription_ai/log.py` | Logging |
@@ -114,6 +115,7 @@ Every library has to install from a wheel, so nothing has to be compiled.
 | `AI_LLM_MODEL` | | File with the LLM. Without it, there are no chats, and analyses with open questions fail. |
 | `AI_LLM_CONTEXT` | 32768 | How long everything that the LLM answers at the same time can be together, in tokens. An hour of talking is about 12,000. More needs more memory. |
 | `AI_DECISION_MODEL` | | File with the decision model. Without it, analyses with other questions than open ones fail. |
+| `AI_LOCK_MODELS` | `false` | `true` keeps the files of the LLM and the decision model in the RAM, see [Graphics cards](#graphics-cards) |
 | `AI_MAX_CHATS` | 20 | How many chats can be open at once, also the ones that wait for their turn. The same number of analyses can be open besides those. |
 | `AI_GPU_EXCLUDE` | | Graphics cards to leave alone, with commas in between. Their number or UUID from `nvidia-smi -L`. |
 | `AI_GPU_MARGIN_MB` | 200 | How much memory the LLM and the decision model leave free on every graphics card, in MiB |
@@ -165,17 +167,16 @@ The scheduler finds the graphics cards by itself, and decides where each model g
 - **Nobody is recording:** Whisper stays where it is until another model needs the room. Then its weights go to the memory of the computer, where they are ready to come back. It stays for `AI_WHISPER_KEEP_SECONDS` first, because recordings are often paused for a moment.
 - **Taking turns:** If the LLM and the decision model don't fit together, the one that is loaded finishes its requests first. If the other one waits for more than 20 seconds, there are no new requests before it had its turn.
 - **More than one card:** The LLM and the decision model go on a card without Whisper if possible, so they don't slow it down.
+- **Coming back:** The LLM and the decision model are loaded from their files again, which takes 1 to 2 seconds if those are still in the RAM. The operating system keeps them there until something else needs the room, and then it takes as long as the disk needs. `AI_LOCK_MODELS=true` always keeps them there. That needs as much RAM as the files are big, and a limit for locked memory that allows it (`ulimit -l`). If it isn't possible, or less than 3 GB would be left, there is a warning in the log and everything still works.
 - **Problems:** If a model doesn't work on a card, it's tried somewhere else, and that card is left alone for a minute. If it doesn't fit on any card, it uses the processor, which is a lot slower.
-- **Other programs:** Only memory that is really free is used. It asks llama.cpp how much a model needs, and measures it after loading.
+- **Other programs:** Only memory that is really free is used. It asks llama.cpp how much a model needs, and measures it after loading. For Whisper it adds what transcribing needs on top of that.
 
 The log says what moves where, and why.
 
 ## Not done yet
-- **The decision model doesn't fit on a card with 6 GB yet**, so the scheduler puts it on the processor, which is a lot slower and wasn't tried with this service yet. Without `AI_DECISION_MODEL`, analyses only work if all of the questions are open. The scheduler asks `llama-fit-params` how much memory it needs. That says 6.1 GB, because it also counts 4 GB for writing text, which this model never does. It really uses 2.7 GB. Asking with `--ubatch-size 512` gives about the right number.
-- **Whisper needs more than the scheduler counts:** 2.0 GB while transcribing, and not the 1.7 GB it measures after loading. Next to the LLM it can run out of memory on a card with 6 GB. That happened once, and it was loaded again after 3 seconds.
-- How good the answers of the decision model are isn't known yet. It was only tried by itself, and not with a visit.
-- Never tried: more than one graphics card, a recording that starts while the LLM is answering, many recordings and chats at once, and a recording of an hour.
-- `build.sh` was never run from start to finish at once, only its parts.
+- How good the answers of the decision model are isn't known yet. It picked 8 of 8 right for one short, made-up visit.
+- **The LLM adds things to longer notes that nobody said.** With `qwen3.5-4b`, 2 of 3 notes about that visit had something like "Rhythm regular", and one kept repeating itself. `qwen3.5-9b` wasn't tried yet.
+- Never tried: more than one graphics card, many recordings and chats at once, and a recording of an hour.
 - The LLM answered 9 open questions about a made-up visit correctly in 6 seconds, but wasn't tried with real transcriptions.
 - `deploy/docker-compose.yaml` and the `Dockerfile` don't have llama.cpp or the settings for its models. See [Deploying](#deploying).
 
@@ -191,10 +192,11 @@ That was before the scheduler, and without the other models. About half a second
 On the same card, with the scheduler:
 | | Memory | Speed |
 | --- | --- | --- |
-| Whisper large-v3 | 1.7 GB, and 2.0 GB while transcribing | Loads in about 10 seconds when the service starts |
-| `strands-decider-2b-v1` | 2.7 GB | Reads 4000 tokens in 0.6 seconds |
+| Whisper large-v3 | 1.7 GB, and 2.1 GB while transcribing. Up to 3 GB if a text looks wrong and it tries again. | Loads in about 10 seconds when the service starts, and is back from the RAM in 0.5 seconds |
+| `strands-decider-2b-v1` | 2.7 GB | Reads 4000 tokens in 0.6 seconds, and is back in about 1 second |
+| `qwen3.5-4b` | 4 GB | Back in about 2 seconds |
 
-Whisper and `qwen3.5-4b` take turns on that card. Moving Whisper to the memory of the computer and back works.
+Whisper and the decision model fit on that card together, and `qwen3.5-4b` takes turns with them. If a recording starts while the LLM is answering, the first text is there after about a second, and the answer goes on at the same place, on the processor.
 
 ## Building
 ```
@@ -208,6 +210,8 @@ The models aren't in it. Copy `models` to the computer too, and start it with fu
 ```
 AI_GRPC_PORT=50051 AI_WHISPER_MODEL=/srv/models/large-v3 ./transcription-ai/transcription-ai
 ```
+With `AI_LOCK_MODELS=true`, the limit for locked memory has to be high enough. In a systemd service, that's `LimitMEMLOCK=infinity`.
+
 It uses the `llama-server` in its folder, unless `AI_LLAMA_SERVER` is set. For the other models, see [LLM and decision model](#llm-and-decision-model).
 
 ## Deploying

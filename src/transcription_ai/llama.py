@@ -72,6 +72,10 @@ class LlamaServer:
         if tool.is_file():
             # Doesn't know this one, and it doesn't change how much it needs
             size = [argument for argument in self._size if argument != "--kv-unified"]
+            if "--embeddings" in self._args and "--ubatch-size" in size:
+                # It thinks that the model writes text, and counts the odds of every word for
+                # every token that it reads at once. That's 4 GB with 4096, and never used.
+                size[size.index("--ubatch-size") + 1] = "512"
             command = [str(tool), "--model", self._model, *size, "--n-gpu-layers", "all", "--fit-print", "on"]
             try:
                 async with asyncio.timeout(30):

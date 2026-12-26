@@ -11,7 +11,7 @@ from cvc.transcription.backend.analysis.v1 import analysis_pb2_grpc
 from cvc.transcription.backend.chat.v1 import chat_pb2_grpc
 from cvc.transcription.backend.transcription.v1 import transcription_pb2_grpc
 
-from . import log
+from . import log, weights
 from .cards import Cards
 from .chat import ChatBackend
 from .config import Config, ConfigError
@@ -89,6 +89,10 @@ async def serve(config: Config) -> None:
     scheduler, decider = _make_scheduler(config)
     try:
         await scheduler.start()
+        if config.lock_models:
+            # After Whisper, so it doesn't have to share the disk
+            models = {Kind.LLM: config.llm_model, Kind.DECISION: config.decision_model}
+            weights.lock_later([path for kind, path in models.items() if path and scheduler.has(kind)])
         await _serve(config, scheduler, decider)
     finally:
         await scheduler.close()

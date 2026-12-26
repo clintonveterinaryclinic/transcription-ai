@@ -29,6 +29,7 @@ def test_everything() -> None:
             "AI_LLM_MODEL": "llm.gguf",
             "AI_LLM_CONTEXT": "16384",
             "AI_DECISION_MODEL": "decision.gguf",
+            "AI_LOCK_MODELS": "true",
             "AI_MAX_CHATS": "3",
         }
     )
@@ -37,6 +38,7 @@ def test_everything() -> None:
     # The processor can't use float16
     assert config.whisper_compute_type == "int8"
     assert config.language is None
+    assert config.lock_models
     assert (config.gpu_exclude, config.gpu_margin_mb) == (("0", "GPU-1"), 500)
     assert (config.llama_server, config.llm_model) == ("/llama/llama-server", "llm.gguf")
     assert (config.llm_context, config.decision_model, config.max_chats) == (16384, "decision.gguf", 3)
@@ -51,6 +53,7 @@ def test_everything() -> None:
         {"AI_GRPC_PORT": "1", "AI_MAX_STREAMS": "0"},
         {"AI_GRPC_PORT": "1", "AI_WHISPER_DEVICE": "gpu"},
         {"AI_GRPC_PORT": "1", "AI_LLM_CONTEXT": "0"},
+        {"AI_GRPC_PORT": "1", "AI_LOCK_MODELS": "yes"},
     ],
 )
 def test_invalid(env: dict[str, str]) -> None:

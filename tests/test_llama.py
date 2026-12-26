@@ -28,7 +28,8 @@ http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])
 FIT = f"""#!{sys.executable}
 import sys
 assert "--cache-ram" not in sys.argv and "--kv-unified" not in sys.argv
-print("CUDA0 2603 612 513 \\nHost 497 0 28 ")
+size = sys.argv[sys.argv.index("--ubatch-size") + 1] if "--ubatch-size" in sys.argv else 513
+print(f"CUDA0 2603 612 {{size}} \\nHost 497 0 28 ")
 """
 
 
@@ -94,6 +95,15 @@ def test_estimate(folder: Path) -> None:
     assert asyncio.run(make(folder).estimate("GPU-1")) == 2603 + 612 + 513 + 250
     (folder / "llama-fit-params").unlink()
     assert asyncio.run(make(folder).estimate("GPU-1")) == 6 + 250
+
+
+def test_estimate_of_a_model_that_never_writes(folder: Path) -> None:
+    size = ["--ubatch-size", "4096"]
+    for args, counted in (([], 4096), (["--embeddings"], 512)):
+        llama = LlamaServer(str(folder / "llama-server"), str(folder / "model.gguf"), size, args)
+        assert asyncio.run(llama.estimate("GPU-1")) == 2603 + 612 + counted + 250
+    # It still starts with the real one
+    assert size == ["--ubatch-size", "4096"]
 
 
 def test_libraries_of_built_service(monkeypatch: pytest.MonkeyPatch) -> None:

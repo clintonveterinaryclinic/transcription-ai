@@ -25,6 +25,13 @@ def _number(env: Mapping[str, str], name: str, default: int | None, low: int, hi
     return int(text)
 
 
+def _is_on(env: Mapping[str, str], name: str, default: bool) -> bool:
+    text = env.get(name) or str(default).lower()
+    if text not in ("true", "false"):
+        raise ConfigError(f"{name} has to be true or false, not {text!r}")
+    return text == "true"
+
+
 @dataclass(frozen=True)
 class Config:
     # Port to listen on
@@ -70,6 +77,9 @@ class Config:
     # File with the model for decisions. None if there isn't one.
     decision_model: str | None = None
 
+    # Keep the files of the LLM and the decision model in the RAM, also when nobody uses them
+    lock_models: bool = False
+
     # How many chats can be open at once, also the ones that wait for their turn
     max_chats: int = 20
 
@@ -102,5 +112,6 @@ class Config:
             llm_model=env.get("AI_LLM_MODEL") or None,
             llm_context=_number(env, "AI_LLM_CONTEXT", cls.llm_context, 4096, 1_000_000),
             decision_model=env.get("AI_DECISION_MODEL") or None,
+            lock_models=_is_on(env, "AI_LOCK_MODELS", cls.lock_models),
             max_chats=_number(env, "AI_MAX_CHATS", cls.max_chats, 1, 1000),
         )

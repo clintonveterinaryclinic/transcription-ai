@@ -40,6 +40,8 @@ class FakeCards:
 
 class FakeWhisper:
     need = 1700
+    # Besides that, while it's transcribing
+    work = 416
 
     def __init__(self, cards: FakeCards) -> None:
         self.cards = cards
@@ -77,6 +79,10 @@ class FakeWhisper:
             error, self.error = self.error, None
             self.cards.used.pop(self, None)
             raise error
+        card = self.cards.used[self][0] if self in self.cards.used else None
+        if card in self.cards.total and self.cards.free(card) < self.work:
+            self.cards.used.pop(self)
+            raise RuntimeError("CUDA out of memory")
         return [Text(0, 1, "text")]
 
 
@@ -288,7 +294,7 @@ def test_only_stops_what_it_has_to() -> None:
 
 def test_models_take_turns() -> None:
     async def test() -> None:
-        world = World(llm=4000, a=6000)
+        world = World(llm=4000, a=6500)
         async with world.run() as scheduler:
             done: list[Kind] = []
 
@@ -310,7 +316,7 @@ def test_models_take_turns() -> None:
 
 def test_a_model_that_is_always_used_has_to_share() -> None:
     async def test() -> None:
-        world = World(llm=4000, a=6000)
+        world = World(llm=4000, a=6500)
         async with world.run() as scheduler:
             await world.ask(LLM)
             is_done = False
@@ -390,6 +396,62 @@ def test_out_of_memory() -> None:
     run(test)
 
 
+def test_room_to_transcribe() -> None:
+    async def test() -> None:
+        # Enough for both, but not if Whisper has something to do
+        world = World(decision=None, a=FakeWhisper.need + 6000 + 300)
+        async with world.run() as scheduler:
+            assert await world.ask(LLM) == "http://a"
+            with scheduler.stream():
+                await scheduler.transcribe(SAID, is_draft=False)
+                assert world.whisper.card == "a" and not scheduler._whisper.failures
+                assert scheduler._whisper.need == FakeWhisper.need + module._WHISPER_WORK
+                assert await world.ask(LLM) == "http://None"
+
+    run(test)
+
+
+def test_only_measures_whisper() -> None:
+    async def test() -> None:
+        world = World(llm=None, decision=900, a=10000)
+        world.whisper.can_load.clear()
+        starting = asyncio.create_task(world.scheduler.start())
+        # Loaded in the meantime
+        await until(lambda: world.decision.is_running and world.is_quiet())
+        world.whisper.can_load.set()
+        await starting
+        assert world.scheduler._whisper.need == world.whisper.estimate()
+        await world.scheduler.close()
+
+    run(test)
+
+
+def test_only_measures_the_llm() -> None:
+    async def test() -> None:
+        world = World(decision=None, a=20000)
+        world.llm.can_start.clear()
+        # Whisper is loaded in the meantime
+        async with world.run() as scheduler:
+            world.llm.can_start.set()
+            await world.ask(LLM)
+            assert scheduler._llamas[LLM].need == await world.llm.estimate("a")
+
+    run(test)
+
+
+def test_out_of_memory_now_and_then() -> None:
+    async def test() -> None:
+        world = World(llm=None, decision=None, a=4000)
+        async with world.run() as scheduler:
+            with scheduler.stream():
+                for _ in range(20):
+                    world.whisper.error = RuntimeError("CUDA out of memory")
+                    assert await scheduler.transcribe(SAID, is_draft=False)
+                    assert world.whisper.card == "a"
+
+    run(test)
+
+
 def test_card_disappears() -> None:
     async def test() -> None:
         world = World(a=10000, b=10000)
@@ -438,8 +500,8 @@ def test_whisper_that_works_nowhere() -> None:
 
 def test_other_programs_and_the_margin() -> None:
     async def test() -> None:
-        world = World(llm=4000, decision=None, a=6000)
-        # 100 more than what is left with the margin
+        world = World(llm=4000, decision=None, a=6450)
+        # 100 more than what is left with the margin, and what Whisper needs to transcribe
         world.cards.used["game"] = "a", 200
         async with world.run() as scheduler:
             with scheduler.stream():
