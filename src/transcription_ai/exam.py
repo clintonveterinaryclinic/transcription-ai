@@ -6,12 +6,15 @@ transcription is what takes long, not answering, so as much as possible is asked
   that don't apply are left out later.
 - All open questions that always apply are one request, at the same time
 - The other open questions are one more request, when it's known which ones apply
+
+Some answers can be known already, for example because someone corrected them. Those questions
+aren't asked again, and the ones that can't apply because of them aren't asked at all.
 """
 
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass
 from typing import Protocol
@@ -101,6 +104,25 @@ def to_questions(questions: Iterable[analysis_pb2.Question]) -> list[Question]:
     return converted
 
 
+def to_known(answers: Iterable[analysis_pb2.Answer], questions: list[Question]) -> dict[int, Answer]:
+    """Gets the answers that are there already, by the index of their question"""
+    known: dict[int, Answer] = {}
+    for answer in answers:
+        if not 0 <= answer.question < len(questions):
+            raise InvalidExam("A known answer is to a question that doesn't exist")
+        if answer.question in known:
+            raise InvalidExam("There are two known answers to a question")
+        options = questions[answer.question].options
+        option = answer.option if answer.HasField("option") else None
+        text = answer.text if answer.HasField("text") else None
+        if option is not None and not 0 <= option < len(options):
+            raise InvalidExam("A known answer is an option that doesn't exist")
+        if text is not None and (options or not text.strip()):
+            raise InvalidExam("Only open questions can have a known answer in words, and it can't be empty")
+        known[answer.question] = Answer(option, text)
+    return known
+
+
 def with_context(questions: list[Question], index: int) -> str:
     """Adds what a question follows, because it's often unclear without that. For example,
     "What breed?" after "What animal is it?"."""
@@ -119,19 +141,24 @@ class Exam:
 
     def __init__(
         self, scheduler: Scheduler, decider: decision.Decider, lines: list[str], questions: list[Question],
-        transport: httpx2.AsyncBaseTransport | None = None,
+        transport: httpx2.AsyncBaseTransport | None = None, known: Mapping[int, Answer] | None = None,
     ) -> None:
-        """:param transport: Only for tests"""
+        """
+        :param transport: Only for tests
+        :param known: Answers that are there already, by the index of their question. They are
+            never asked, and run() doesn't get them.
+        """
         self._scheduler = scheduler
         self._decider = decider
         self._lines = lines
         self._questions = questions
         self._transport = transport
-        self._answers: dict[int, Answer] = {}
+        self._known = dict(known or {})
+        self._answers = dict(self._known)
 
     async def run(self) -> AsyncIterator[dict[int, Answer]]:
         """Gets the new answers of questions that apply, until all of them have one"""
-        sent: set[int] = set()
+        sent = set(self._known)
         asked: set[int] = set()
         news = asyncio.Event()
         deciding = asyncio.create_task(self._decide(news))
@@ -152,7 +179,7 @@ class Exam:
 
                 # What always applies is asked right away. The rest waits for all decisions,
                 # so it's one request.
-                ready = [i for i in sorted(applies - asked) if not self._questions[i].options]
+                ready = [i for i in sorted(applies - asked - self._known.keys()) if not self._questions[i].options]
                 if writing is None and ready and (is_decided or not asked):
                     asked |= set(ready)
                     writing = asyncio.create_task(self._write(ready, news))
@@ -172,15 +199,25 @@ class Exam:
                 parent, option = question.parent
                 if parent not in applies or parent not in self._answers:
                     continue
-                answer = self._answers[parent]
-                # An open question only has follow-ups for when it wasn't mentioned
-                if answer.option != option or answer.text is not None:
+                if not _opens(self._answers[parent], option):
                     continue
             applies.add(index)
         return applies
 
+    def find_decisions(self) -> list[int]:
+        """The questions with options that have to be asked. Also the ones that follow an answer
+        that isn't known yet, but not the ones that can't apply because of a known one."""
+        possible: set[int] = set()
+        for index, question in enumerate(self._questions):
+            if question.parent is not None:
+                parent, option = question.parent
+                if parent not in possible or parent in self._known and not _opens(self._known[parent], option):
+                    continue
+            possible.add(index)
+        return [i for i in sorted(possible - self._known.keys()) if self._questions[i].options]
+
     async def _decide(self, news: asyncio.Event) -> None:
-        indexes = [i for i, question in enumerate(self._questions) if question.options]
+        indexes = self.find_decisions()
         questions = [decision.Question(with_context(self._questions, i), self._questions[i].options) for i in indexes]
         progress = decision.Progress()
         try:
@@ -267,6 +304,13 @@ class Exam:
             raise ExamError(f"Unable to use the LLM: {type(error).__name__}") from None
 
 
+def _opens(answer: Answer, option: int | None) -> bool:
+    """If this answer to a question makes the ones apply that follow this option, or that follow
+    not mentioned if it's None"""
+    # An open question only has follow-ups for when it wasn't mentioned
+    return answer.option == option and answer.text is None
+
+
 def _clean(answer: str | None) -> str | None:
     """Some models write it instead of using null"""
     text = (answer or "").strip()
@@ -297,22 +341,27 @@ class AnalysisBackend(analysis_pb2_grpc.AnalysisBackendServicer):
     async def Analyze(self, request: analysis_pb2.AnalyzeRequest, context: grpc.aio.ServicerContext) -> None:
         """Answers all questions that apply. It's canceled when the client leaves."""
         # Never log what was said, or the questions
-        if self._decider is None and any(question.options for question in request.questions):
-            logger.warning("Refused Analyze, there is no decision model")
-            await context.abort(grpc.StatusCode.UNAVAILABLE, "There is no decision model.")
         if self._open >= self._max_open:
             logger.warning("Refused Analyze, there are already %d open", self._max_open)
             await context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "Too many at once. Try again later.")
         try:
             questions = to_questions(request.questions)
+            known = to_known(request.known, questions)
         except InvalidExam as error:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+        lines = [_to_line(line) for line in request.lines]
+        exam = Exam(self._scheduler, self._decider, lines, questions, self._transport, known)
+        if self._decider is None and exam.find_decisions():
+            logger.warning("Refused Analyze, there is no decision model")
+            await context.abort(grpc.StatusCode.UNAVAILABLE, "There is no decision model.")
 
         self._open += 1
-        logger.info("Started an analysis with %d questions, %d of %d are open", len(questions), self._open, self._max_open)
+        logger.info(
+            "Started an analysis with %d questions and %d known answers, %d of %d are open",
+            len(questions), len(known), self._open, self._max_open,
+        )
         problem: tuple[grpc.StatusCode, str] | None = None
         try:
-            exam = Exam(self._scheduler, self._decider, [_to_line(line) for line in request.lines], questions, self._transport)
             async with aclosing(exam.run()) as news:
                 async for answers in news:
                     await context.write(to_response(answers))

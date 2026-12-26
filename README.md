@@ -151,6 +151,7 @@ Reading the transcription is what takes long, not answering. So as much as possi
 2. **Open questions that always apply** go to the LLM at the same time, up to 20 in one request.
 3. **Open questions that follow an answer** are asked when all options are picked, also together.
 
+- **Known answers:** The transcription server can send answers that are there already, for example because someone corrected them. Those questions aren't asked again, and neither are the ones that can't apply because of them. If nothing is left to ask, no model is used.
 - **Not mentioned:** The decision model always has this as an extra option, and the LLM can leave out an answer. So they don't have to guess. **They can still be wrong.**
 - **Confidence:** How likely the picked option is according to the decision model, from 0 to 1.
 - **Follow-ups:** The model gets to know what a question follows, because "What breed?" isn't clear without "What kind of animal is it? Dog."

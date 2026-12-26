@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,10 +12,10 @@ import numpy as np
 import pytest
 
 from cvc.transcription.backend.analysis.v1 import analysis_pb2, analysis_pb2_grpc
-from cvc.transcription.backend.analysis.v1.analysis_pb2 import Line, Parent, Question
+from cvc.transcription.backend.analysis.v1.analysis_pb2 import Answer, Line, Parent, Question
 from transcription_ai import decision
 from transcription_ai.decision import Decider, Decision, Head, Progress, combine
-from transcription_ai.exam import AnalysisBackend, InvalidExam, to_questions, with_context
+from transcription_ai.exam import AnalysisBackend, InvalidExam, to_known, to_questions, with_context
 from transcription_ai.scheduler import Kind, Preempted
 
 SIZE = 4
@@ -131,9 +131,9 @@ def run(test: Callable[[], object]) -> None:
     asyncio.run(with_timeout())
 
 
-def request(said: str, *questions: Question) -> analysis_pb2.AnalyzeRequest:
+def request(said: str, *questions: Question, known: Iterable[Answer] = ()) -> analysis_pb2.AnalyzeRequest:
     lines = [Line(time_ms=61_500 * i, text=text) for i, text in enumerate(said.split("|"))]
-    return analysis_pb2.AnalyzeRequest(lines=lines, questions=questions)
+    return analysis_pb2.AnalyzeRequest(lines=lines, questions=questions, known=known)
 
 
 def show(answer: analysis_pb2.Answer) -> tuple:
@@ -171,6 +171,148 @@ def test_whole_tree(head: Head) -> None:
             ["weight?", "Plan?"], ["Breed? (Already known: Animal? Dog.)"],
         ]
         assert scheduler.used.count(Kind.DECISION) == 1 and scheduler.used.count(Kind.LLM) == 2
+
+    run(test)
+
+
+def asked_decisions(llama: FakeLlama) -> list[str]:
+    return sorted(text.split("Select exactly one option.\n")[1].split("\n")[0] for text in llama.texts)
+
+
+@pytest.mark.parametrize("known, decisions, open_questions, answers", [
+    # Someone corrected the animal. The transcription still says it's a dog.
+    ([Answer(question=0, option=0)], ["Indoors? (Already known: Animal? Cat.)"], ["weight?", "Plan?"],
+     {1: None, 5: None, 6: "about Plan?"}),
+    ([Answer(question=0, option=1)], ["Vaccines? (Already known: Animal? Dog.)"],
+     ["Breed? (Already known: Animal? Dog.)", "weight?", "Plan?"],
+     {2: "about Breed? (Already known: Animal? Dog.)", 3: None, 5: None, 6: "about Plan?"}),
+    # Not mentioned
+    ([Answer(question=0)], [], ["Which animal then? (Already known: Animal? not mentioned.)", "weight?", "Plan?"],
+     {4: "about Which animal then? (Already known: Animal? not mentioned.)", 5: None, 6: "about Plan?"}),
+    # Open ones, with words and not mentioned
+    ([Answer(question=5, text="4 kilos"), Answer(question=6)],
+     ["Animal?", "Indoors? (Already known: Animal? Cat.)", "Vaccines? (Already known: Animal? Dog.)"],
+     ["Breed? (Already known: Animal? Dog.)"], {0: 1, 2: "about Breed? (Already known: Animal? Dog.)", 3: None}),
+])
+def test_known(
+    head: Head, known: list[Answer], decisions: list[str], open_questions: list[str], answers: dict[int, object]
+) -> None:
+    async def test() -> None:
+        llama, scheduler = FakeLlama(), FakeScheduler()
+        async with connect(llama, head, scheduler) as analyze:
+            assert await collect(analyze(request("The dog is here", *ANIMAL, known=known))) == answers
+        assert asked_decisions(llama) == decisions
+        # What is known already doesn't need a second request
+        assert [list(llama._numbers(body).values()) for body in llama.asked] == [open_questions]
+        assert scheduler.used.count(Kind.DECISION) == bool(decisions)
+
+    run(test)
+
+
+# Every question follows the one before it
+DEEP = [
+    Question(text="A?", options=["Yes", "No"]),
+    Question(text="B?", options=["Yes", "No"], parent=Parent(question=0, option=0)),
+    Question(text="C?", options=["Yes", "No"], parent=Parent(question=1, option=0)),
+    Question(text="D?", parent=Parent(question=2, option=0)),
+]
+
+
+def test_known_deeper(head: Head) -> None:
+    """Also closes and opens what is more than one level below it"""
+
+    async def test() -> None:
+        llama = FakeLlama()
+        async with connect(llama, head) as analyze:
+            # Nobody answered A yet, but C and D can't apply anymore
+            assert await collect(analyze(request("yes", *DEEP, known=[Answer(question=1, option=1)]))) == {0: 0}
+            assert asked_decisions(llama) == ["A?"]
+            llama.texts.clear()
+            assert await collect(analyze(request("yes", *DEEP, known=[Answer(question=0, option=1)]))) == {}
+            assert not llama.texts and not llama.asked
+            known = [Answer(question=i, option=0) for i in range(3)]
+            context = "D? (Already known: A? Yes. B? Yes. C? Yes.)"
+            assert await collect(analyze(request("yes", *DEEP, known=known))) == {3: f"about {context}"}
+            assert not llama.texts
+
+    run(test)
+
+
+def test_known_open_parent(head: Head) -> None:
+    """Something only follows an open question if that wasn't mentioned"""
+
+    async def test() -> None:
+        questions = [Question(text="Name?"), Question(text="Lost?", options=["Yes", "No"], parent=Parent(question=0))]
+        async with connect(FakeLlama(), head) as analyze:
+            assert await collect(analyze(request("yes", *questions, known=[Answer(question=0, text="Bella")]))) == {}
+            assert await collect(analyze(request("yes", *questions, known=[Answer(question=0)]))) == {1: 0}
+
+    run(test)
+
+
+def test_everything_known() -> None:
+    """Doesn't use any model, so it works without them"""
+
+    async def test() -> None:
+        llama, scheduler = FakeLlama(), FakeScheduler()
+        llama.is_broken = lambda: True
+        known = [Answer(question=0, option=0, confidence=0.5), Answer(question=1), Answer(question=5), Answer(question=6, text="Rest")]
+        async with connect(llama, None, scheduler) as analyze:
+            assert await collect(analyze(request("dog", *ANIMAL, known=known))) == {}
+        assert not scheduler.used
+
+    run(test)
+
+
+def test_known_without_decision_model() -> None:
+    async def test() -> None:
+        async with connect(FakeLlama(), None) as analyze:
+            # Only open ones are left
+            answers = await collect(analyze(request("dog", *ANIMAL, known=[Answer(question=0)])))
+            assert answers.keys() == {4, 5, 6}
+            # The next one has options
+            with pytest.raises(grpc.aio.AioRpcError) as error:
+                await collect(analyze(request("dog", *ANIMAL, known=[Answer(question=0, option=0)])))
+            assert error.value.code() == grpc.StatusCode.UNAVAILABLE
+
+    run(test)
+
+
+def test_known_and_preempted(head: Head) -> None:
+    async def test() -> None:
+        llama, scheduler = FakeLlama(), FakeScheduler()
+        scheduler.preempt = 2
+        llama.is_broken = lambda: scheduler.preempt > 0
+        async with connect(llama, head, scheduler) as analyze:
+            answers = await collect(analyze(request("rabies", *ANIMAL, known=[Answer(question=0, option=1)])))
+        assert answers == {2: "about Breed? (Already known: Animal? Dog.)", 3: 0, 5: None, 6: "about Plan?"}
+        assert asked_decisions(llama) == ["Vaccines? (Already known: Animal? Dog.)"]
+        assert len(llama.asked) == 1 and len(scheduler.used) == 4
+
+    run(test)
+
+
+@pytest.mark.parametrize("known", [
+    [Answer(question=-1)],
+    [Answer(question=len(ANIMAL))],
+    [Answer(question=0, option=2)],
+    [Answer(question=0, option=-1)],
+    # The wrong kind
+    [Answer(question=0, text="Dog")],
+    [Answer(question=5, option=0)],
+    [Answer(question=5, text=" ")],
+    # Twice, also if they are the same
+    [Answer(question=0, option=1), Answer(question=0, option=1)],
+])
+def test_invalid_known(known: list[Answer]) -> None:
+    with pytest.raises(InvalidExam):
+        to_known(known, to_questions(ANIMAL))
+
+    async def test() -> None:
+        async with connect(FakeLlama(), None) as analyze:
+            with pytest.raises(grpc.aio.AioRpcError) as error:
+                await collect(analyze(request("dog", *ANIMAL, known=known)))
+            assert error.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
     run(test)
 
