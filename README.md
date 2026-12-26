@@ -170,7 +170,11 @@ The scheduler finds the graphics cards by itself, and decides where each model g
 The log says what moves where, and why.
 
 ## Not done yet
-- The scheduler and the decision model were only tested with fakes, never on a real graphics card. How long moving a model takes, and how good and fast the decisions are, isn't known yet.
+- **The decision model doesn't fit on a card with 6 GB yet**, so the scheduler puts it on the processor, which is a lot slower and wasn't tried with this service yet. Without `AI_DECISION_MODEL`, analyses only work if all of the questions are open. The scheduler asks `llama-fit-params` how much memory it needs. That says 6.1 GB, because it also counts 4 GB for writing text, which this model never does. It really uses 2.7 GB. Asking with `--ubatch-size 512` gives about the right number.
+- **Whisper needs more than the scheduler counts:** 2.0 GB while transcribing, and not the 1.7 GB it measures after loading. Next to the LLM it can run out of memory on a card with 6 GB. That happened once, and it was loaded again after 3 seconds.
+- How good the answers of the decision model are isn't known yet. It was only tried by itself, and not with a visit.
+- Never tried: more than one graphics card, a recording that starts while the LLM is answering, many recordings and chats at once, and a recording of an hour.
+- `build.sh` was never run from start to finish at once, only its parts.
 - The LLM answered 9 open questions about a made-up visit correctly in 6 seconds, but wasn't tried with real transcriptions.
 - `deploy/docker-compose.yaml` and the `Dockerfile` don't have llama.cpp or the settings for its models. See [Deploying](#deploying).
 
@@ -181,7 +185,15 @@ Measured with large-v3 and `int8_float16` on the graphics card of a laptop, an R
 | 2 | 1.6 s, at most 2.3 s | 0.5 s, at most 1.4 s |
 | 4 | 1.6 s, at most 2.4 s | 1.2 s, at most 2.3 s |
 
-That was before the scheduler, and without the other models. It used 1.7 GB of the memory of the graphics card. About half a second of the delay is waiting to be sure that they stopped talking. 3% to 6% of the words were different from the written text, which also counts other spellings like Mr and mister.
+That was before the scheduler, and without the other models. About half a second of the delay is waiting to be sure that they stopped talking. 3% to 6% of the words were different from the written text, which also counts other spellings like Mr and mister.
+
+On the same card, with the scheduler:
+| | Memory | Speed |
+| --- | --- | --- |
+| Whisper large-v3 | 1.7 GB, and 2.0 GB while transcribing | Loads in about 10 seconds when the service starts |
+| `strands-decider-2b-v1` | 2.7 GB | Reads 4000 tokens in 0.6 seconds |
+
+Whisper and `qwen3.5-4b` take turns on that card. Moving Whisper to the memory of the computer and back works.
 
 ## Building
 ```
