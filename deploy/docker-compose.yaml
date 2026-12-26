@@ -1,0 +1,22 @@
+name: transcription-ai
+
+services:
+  transcription-ai:
+    build: ..
+    restart: unless-stopped
+    ports:
+    # Only this computer. Read "Deploying" in the README before changing it.
+    - "127.0.0.1:50051:50051"
+    environment:
+      AI_GRPC_PORT: "50051"
+      AI_WHISPER_MODEL: /models/large-v3
+    volumes:
+    - ../models:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            # The graphics card to use, from nvidia-smi -L. A number or a UUID.
+            device_ids: ["0"]
+            capabilities: [gpu]

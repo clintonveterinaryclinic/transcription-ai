@@ -1,0 +1,13 @@
+# Generated from the protos
+src/cvc
+
+# The models are downloaded, and too big for git
+/models
+
+# Python stuff
+__pycache__
+.pytest_cache
+*.egg-info
+.venv
+build
+dist

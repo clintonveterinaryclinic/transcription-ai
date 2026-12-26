@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transcription-ai"
+version = "0.1.0"
+description = "Turns speech into text for the transcription server"
+requires-python = ">=3.13"
+# Everything in here needs a wheel, so nothing has to be compiled
+dependencies = [
+    "faster-whisper==1.2.1",
+    "grpcio==1.86.1",
+    "numpy>=2",
+    # Runs the speech detector
+    "onnxruntime>=1.32",
+    "protobuf>=6",
+]
+
+[project.optional-dependencies]
+# What CTranslate2 needs to use an NVIDIA graphics card, besides the driver
+cuda = [
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12==9.*",
+]
+dev = [
+    # Has protoc in it. Keep it the same version as grpcio.
+    "grpcio-tools==1.86.1",
+    "pytest==9.2.0",
+]
+
+[project.scripts]
+transcription-ai = "transcription_ai.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

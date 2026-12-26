@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "ai",
+      "type": "debugpy",
+      "request": "launch",
+      "preLaunchTask": "Compile Protobuf",
+      "module": "transcription_ai",
+      "envFile": [
+        "${workspaceFolder}/local-dev/env/common.env"
+      ]
+    }
+  ]
+}
