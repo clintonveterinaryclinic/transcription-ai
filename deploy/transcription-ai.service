@@ -1,0 +1,28 @@
+[Unit]
+Description=Transcription AI
+Documentation=https://github.com/clintonveterinaryclinic/transcription-ai
+# AI_GRPC_IP can only be used once the network has it
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# As root, because CUDA can't load this part of the driver as the temporary user. It's fine
+# if it isn't there or was already done.
+ExecStartPre=-+/usr/bin/nvidia-modprobe -u -c=0
+ExecStart=/opt/transcription-ai/transcription-ai
+EnvironmentFile=/etc/transcription/transcription-ai.env
+Restart=always
+RestartSec=5
+# It stops llama.cpp by itself
+KillMode=mixed
+# For AI_LOCK_MODELS
+LimitMEMLOCK=infinity
+
+# Runs as a temporary user that can't change any files. On Debian, only the group video can
+# use the graphics cards.
+DynamicUser=yes
+SupplementaryGroups=video
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

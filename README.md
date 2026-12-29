@@ -206,11 +206,11 @@ This makes the folder `dist/transcription-ai`, which has Python, every library, 
 
 It's not a single file, because that would unpack 2 GB of CUDA libraries every time it starts. Keep the files in the folder together.
 
-The models aren't in it. Copy `models` to the computer too, and start it with full paths:
+To run it all the time, see [Installing it as a service](#installing-it-as-a-service). The models aren't in the folder. To start it by hand, copy `models` to the computer too, and use full paths:
 ```
 AI_GRPC_PORT=50051 AI_WHISPER_MODEL=/srv/models/large-v3 ./transcription-ai/transcription-ai
 ```
-With `AI_LOCK_MODELS=true`, the limit for locked memory has to be high enough. In a systemd service, that's `LimitMEMLOCK=infinity`.
+With `AI_LOCK_MODELS=true`, the limit for locked memory has to be high enough. The service already has that.
 
 It uses the `llama-server` in its folder, unless `AI_LLAMA_SERVER` is set. For the other models, see [LLM and decision model](#llm-and-decision-model).
 
@@ -219,7 +219,30 @@ There is no login, and nothing is encrypted by itself. So before using it outsid
 - [ ] A firewall only lets the transcription server connect. If both are on the same computer, use `127.0.0.1` like in `deploy/docker-compose.yaml`.
 - [ ] The network between the two servers is trusted, or a proxy like [Caddy](https://caddyserver.com) does the TLS. Then set `AI_URL` on the transcription server to the `https` URL.
 
-> **Only transcribing works with the files in `deploy` right now.** The image doesn't have `llama-server` yet, so there are no chats or analyses.
+### Installing it as a service
+This has everything, also chats and analyses. If it was built somewhere else, copy the `dist`, `deploy`, and `models` directories and the `Makefile` to the computer with the graphics card. Then run this from the directory that has them:
+```
+sudo make install
+sudo make install-models
+```
+The program goes in `/opt/transcription-ai`, and the models in `/srv/models`. Check the settings in `/etc/transcription/transcription-ai.env`, then start it:
+```
+sudo systemctl start transcription-ai
+```
+From now on it starts with the computer, and again after 5 seconds if it stops. It listens on `127.0.0.1:50052`, because the transcription server uses 50051. Set `AI_URL` of the transcription server to `http://127.0.0.1:50052`.
+
+| To | Run |
+| --- | --- |
+| Check that it's running | `systemctl status transcription-ai` |
+| Read the log | `journalctl -u transcription-ai -f` |
+| Use changes to the settings | `sudo systemctl restart transcription-ai` |
+| Update it | `sudo make install` with the new version. It keeps your settings, and restarts the service if it's running. |
+| Remove it | `sudo make uninstall`. It keeps the settings and the models. |
+
+It runs as a temporary user that can't change any files. If you change what the service needs, also change `deploy/transcription-ai.service`.
+
+### With Docker
+> **Only transcribing works with Docker right now.** The image doesn't have `llama-server` yet, so there are no chats or analyses.
 
 It needs a computer with an NVIDIA graphics card, the NVIDIA driver, Docker, and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Clone this repo with its submodules and download the model:
 ```
